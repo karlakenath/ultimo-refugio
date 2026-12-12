@@ -1,0 +1,12 @@
+{
+  "name": "ultimo-refugio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Jogo de estratégia e sobrevivência pós-apocalíptica em visão isométrica 2.5D (mobile-first).",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && node server.mjs",
+    "dev": "node build.mjs && node server.mjs"
+  }
+}

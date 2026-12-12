@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d1112" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Último Refúgio" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <title>Último Refúgio — Sobrevivência Isométrica</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas" aria-label="Mapa isométrico do Último Refúgio"></canvas>
+
+    <!-- Alerta pulsante vermelho nas bordas quando um portão está abaixo de 30% -->
+    <div id="danger-edge-alert" class="danger-edge-alert hidden" aria-hidden="true"></div>
+
+    <!-- Menu Principal Vivo e Atmosférico -->
+    <section id="main-menu" class="main-menu" role="dialog" aria-label="Menu Principal do Último Refúgio">
+      <div class="menu-backdrop"></div>
+      <div class="menu-container">
+        <div class="menu-brand">
+          <span class="menu-eyebrow">ESTRATÉGIA · SOBREVIVÊNCIA ISOMÉTRICA</span>
+          <h1 class="menu-title">ÚLTIMO REFÚGIO</h1>
+          <p class="menu-tagline">Sem anúncios. Sem microtransações. Apenas suas decisões.</p>
+        </div>
+
+        <nav class="menu-actions" id="menu-main-buttons" aria-label="Opções principais">
+          <button type="button" id="btn-menu-continue" class="menu-btn primary hidden">
+            <strong>Continuar</strong>
+            <span id="menu-continue-meta">Dia 1 · Grupo 6/10</span>
+          </button>
+
+          <button type="button" id="btn-menu-new" class="menu-btn accent">
+            <strong>Novo Jogo</strong>
+            <span>Escolher dificuldade e fundar colônia</span>
+          </button>
+
+          <button type="button" id="btn-menu-slots" class="menu-btn">
+            <strong>Carregar / Slots</strong>
+            <span>3 slots de save e backup JSON</span>
+          </button>
+
+          <button type="button" id="btn-menu-manual" class="menu-btn">
+            <strong>Manual de Sobrevivência</strong>
+            <span>Guia de recursos, combate, pesquisa e leis</span>
+          </button>
+
+          <button type="button" id="btn-menu-settings" class="menu-btn">
+            <strong>Configurações</strong>
+            <span>Volumes de áudio e dicas do tutorial</span>
+          </button>
+        </nav>
+
+        <!-- Seletor rápido de Dificuldade para Novo Jogo -->
+        <div class="menu-difficulty hidden" id="menu-difficulty-panel">
+          <div class="sel-header">
+            <span class="sel-badge">NOVO JOGO · DIFICULDADE</span>
+            <button type="button" class="sel-close" id="btn-diff-back" aria-label="Voltar ao menu">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <path d="M18 6L6 18M6 6l12 12"/>
+              </svg>
+            </button>
+          </div>
+          <div class="diff-options" id="diff-options">
+            <button type="button" class="diff-card active" data-diff="survivor">
+              <strong>Sobrevivente</strong>
+              <span>Recursos padrão · Hordas equilibradas</span>
+            </button>
+            <button type="button" class="diff-card" data-diff="veteran">
+              <strong>Veterano</strong>
+              <span>-20% recursos · Hordas +25% mais fortes</span>
+            </button>
+            <button type="button" class="diff-card" data-diff="nightmare">
+              <strong>Pesadelo</strong>
+              <span>-35% recursos · Hordas +55% letais</span>
+            </button>
+          </div>
+          <button type="button" id="btn-start-new-game" class="menu-btn primary" style="margin-top:8px;">
+            <strong>Iniciar Sobrevivência</strong>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- HUD Superior Compacta -->
+    <header id="top-hud" class="hud-bar" role="region" aria-label="Recursos da colônia">
+      <div class="resources-strip" id="resources-strip">
+        <div class="res-item" data-res="wood" title="Madeira">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 8.5c0-1.9 3.1-3.5 7-3.5s7 1.6 7 3.5v7c0 1.9-3.1 3.5-7 3.5s-7-1.6-7-3.5v-7z"/>
+            <ellipse cx="12" cy="8.5" rx="7" ry="3.5"/>
+            <path d="M9.5 8.5c0-.6 1.1-1.1 2.5-1.1s2.5.5 2.5 1.1"/>
+          </svg>
+          <span class="res-val" id="res-wood">48</span>
+          <span class="res-label">Madeira</span>
+        </div>
+
+        <div class="res-item" data-res="scrap" title="Sucata">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.2"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/>
+          </svg>
+          <span class="res-val" id="res-scrap">24</span>
+          <span class="res-label">Sucata</span>
+        </div>
+
+        <div class="res-item" data-res="food" title="Comida">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 11h16v2a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7v-2z"/>
+            <path d="M7 11c0-3 2.2-5 5-5s5 2 5 5"/>
+            <path d="M12 3v3"/>
+          </svg>
+          <span class="res-val" id="res-food">32</span>
+          <span class="res-label">Comida</span>
+        </div>
+
+        <div class="res-item" data-res="water" title="Água">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3.2C12 3.2 6 10 6 14.2a6 6 0 0 0 12 0C18 10 12 3.2 12 3.2z"/>
+            <path d="M9.5 14.5a2.5 2.5 0 0 0 2.5 2.5"/>
+          </svg>
+          <span class="res-val" id="res-water">28</span>
+          <span class="res-label">Água</span>
+        </div>
+
+        <div class="res-item" data-res="ammo" title="Munição">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 20V9.5C8 7 9.5 4.5 10.5 3.5c1 1 2.5 3.5 2.5 6V20H8z"/>
+            <path d="M15 20v-8.5c0-2 1-3.8 1.8-4.7.8.9 1.7 2.7 1.7 4.7V20H15z"/>
+            <path d="M7 20h12"/>
+          </svg>
+          <span class="res-val" id="res-ammo">16</span>
+          <span class="res-label">Munição</span>
+        </div>
+
+        <div class="res-item" data-res="meds" title="Remédios">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3.5" y="5.5" width="17" height="14" rx="2.5"/>
+            <path d="M9 5.5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1.5"/>
+            <path d="M12 9.5v6M9 12.5h6"/>
+          </svg>
+          <span class="res-val" id="res-meds">6</span>
+          <span class="res-label">Remédios</span>
+        </div>
+
+        <div class="res-divider" aria-hidden="true"></div>
+
+        <div class="res-item res-morale" data-res="morale" title="Moral do Grupo">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 21s-7-4.4-7-10.2A4.3 4.3 0 0 1 12 7.5a4.3 4.3 0 0 1 7 3.3C19 16.6 12 21 12 21z"/>
+          </svg>
+          <span class="res-val" id="res-morale">74%</span>
+          <span class="res-label">Moral</span>
+        </div>
+
+        <div class="res-item res-pop" data-res="pop" title="População (Atual / Capacidade)">
+          <svg class="res-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="9" cy="8" r="3.2"/>
+            <path d="M3.5 19.5c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/>
+            <circle cx="16.5" cy="9.5" r="2.5"/>
+            <path d="M15.5 14.6c2.2.4 4.5 2 4.5 4.9"/>
+          </svg>
+          <span class="res-val" id="res-pop">6/10</span>
+          <span class="res-label">Grupo</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Barra de Relógio Dia/Noite e Controles de Velocidade -->
+    <section id="time-hud" class="time-panel" role="region" aria-label="Relógio e velocidade do tempo">
+      <div class="day-status">
+        <div class="phase-indicator" id="phase-indicator" data-phase="day">
+          <span class="phase-icon" id="phase-icon" aria-hidden="true"></span>
+          <div class="phase-text">
+            <div class="day-row">
+              <span class="day-count" id="day-count">DIA 1</span>
+              <span class="clock-time" id="clock-time">07:30</span>
+              <span class="red-moon-badge hidden" id="red-moon-alert">LUA VERMELHA</span>
+            </div>
+            <span class="phase-label" id="phase-label">DIA · COLETA</span>
+          </div>
+        </div>
+        <div class="cycle-track" aria-hidden="true">
+          <div class="cycle-fill" id="cycle-fill"></div>
+          <div class="cycle-marker" id="cycle-marker"></div>
+        </div>
+      </div>
+
+      <div class="speed-controls" role="group" aria-label="Velocidade da simulação">
+        <button type="button" class="speed-btn" id="btn-pause" data-speed="0" aria-label="Pausar" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="5" width="4.5" height="14" rx="1"/>
+            <rect x="13.5" y="5" width="4.5" height="14" rx="1"/>
+          </svg>
+        </button>
+        <button type="button" class="speed-btn active" id="btn-1x" data-speed="1" aria-label="Velocidade normal 1x" aria-pressed="true">
+          <span>1x</span>
+        </button>
+        <button type="button" class="speed-btn" id="btn-2x" data-speed="2" aria-label="Velocidade rápida 2x" aria-pressed="false">
+          <span>2x</span>
+        </button>
+        <button type="button" class="speed-btn" id="btn-audio-menu" title="Menu de Pausa e Áudio" aria-label="Abrir menu de pausa e áudio">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- Botões flutuantes de ação (Pesquisa, Leis, Construir + Centralizar) -->
+    <div class="fab-stack">
+      <div class="fab-row">
+        <button type="button" id="btn-research" class="fab-secondary" title="Árvore Tecnológica (Pesquisa)" aria-label="Abrir Pesquisa">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 3h6M10 3v6.2L5.2 17.5A2 2 0 0 0 6.9 20.5h10.2a2 2 0 0 0 1.7-3L14 9.2V3"/>
+            <path d="M8.5 14.5h7"/>
+          </svg>
+          <span>Pesquisa</span>
+        </button>
+
+        <button type="button" id="btn-laws" class="fab-secondary" title="Livro de Leis da Colônia" aria-label="Abrir Livro de Leis">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+            <path d="M9 7h7M9 11h5"/>
+          </svg>
+          <span>Leis</span>
+          <span class="notify-dot hidden" id="law-notify-dot" aria-hidden="true"></span>
+        </button>
+
+        <button type="button" id="btn-map" class="fab-secondary" title="Mapa Regional e Expedições" aria-label="Abrir Mapa Regional">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21 3 6"/>
+            <line x1="9" y1="3" x2="9" y2="18"/>
+            <line x1="15" y1="6" x2="15" y2="21"/>
+          </svg>
+          <span>Mapa</span>
+          <span class="notify-dot hidden" id="map-notify-dot" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div class="fab-row">
+        <button type="button" id="btn-build" class="fab-build" title="Abrir menu de construção" aria-label="Construir estrutura">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+          </svg>
+          <span>Construir</span>
+        </button>
+
+        <button type="button" id="btn-center" class="fab-center" title="Centralizar no Abrigo Central" aria-label="Centralizar no Abrigo Central">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Painel Estratégico (Pesquisa, Livro de Leis e Oficina de Equipamentos) -->
+    <section id="strategy-sheet" class="build-sheet strategy-sheet hidden" role="dialog" aria-label="Gestão estratégica da colônia">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <div class="strategy-tabs" role="tablist" aria-label="Seções estratégicas">
+          <button type="button" class="strat-tab active" data-tab="research" role="tab" aria-selected="true">Pesquisa</button>
+          <button type="button" class="strat-tab" data-tab="laws" role="tab" aria-selected="false">Leis</button>
+          <button type="button" class="strat-tab" data-tab="workshop" role="tab" aria-selected="false">Oficina</button>
+          <button type="button" class="strat-tab" data-tab="map" role="tab" aria-selected="false">Mapa</button>
+        </div>
+        <button type="button" class="sel-close" id="btn-strategy-close" aria-label="Fechar painel estratégico">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="strategy-body" id="strategy-body"></div>
+    </section>
+
+    <!-- Barra de Confirmação de Posicionamento (evita cliques acidentais no celular) -->
+    <div id="placement-bar" class="placement-bar hidden" role="region" aria-label="Confirmar construção">
+      <div class="placement-info">
+        <strong id="placement-name">Muralha de Madeira</strong>
+        <span id="placement-hint">Toque no mapa para posicionar</span>
+      </div>
+      <div class="placement-actions">
+        <button type="button" id="btn-place-cancel" class="place-btn cancel" aria-label="Cancelar construção">✕</button>
+        <button type="button" id="btn-place-confirm" class="place-btn confirm" aria-label="Confirmar construção">✓</button>
+      </div>
+    </div>
+
+    <!-- Bottom Sheet de Construção (deslizável) -->
+    <section id="build-sheet" class="build-sheet hidden" role="dialog" aria-label="Menu de construção">
+      <div class="sheet-handle" id="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Construir Estrutura</h2>
+          <p class="sheet-subtitle">Escolha uma estrutura para posicionar na clareira</p>
+        </div>
+        <button type="button" class="sel-close" id="btn-sheet-close" aria-label="Fechar menu de construção">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="build-grid" id="build-grid"></div>
+    </section>
+
+    <!-- Cartão Contextual de Seleção (Construção ou Sobrevivente) -->
+    <aside id="selection-card" class="selection-card hidden" role="dialog" aria-live="polite" aria-label="Detalhes da seleção">
+      <div class="sel-header">
+        <div class="sel-badge" id="sel-badge">ESTRUTURA</div>
+        <button type="button" class="sel-close" id="sel-close" aria-label="Fechar detalhes">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <h2 class="sel-title" id="sel-title">Casa na Árvore</h2>
+      <p class="sel-subtitle" id="sel-subtitle">Abrigo Central · Nível 1</p>
+      <p class="sel-desc" id="sel-desc"></p>
+      <div class="sel-bars" id="sel-bars"></div>
+      <div class="sel-stats" id="sel-stats"></div>
+      <div class="sel-actions" id="sel-actions"></div>
+    </aside>
+
+    <!-- Modal Interativo para Encontros Táticos e Eventos Narrativos na Base -->
+    <div id="event-modal" class="event-modal hidden" role="dialog" aria-modal="true" aria-label="Evento da colônia">
+      <div class="event-card">
+        <div class="sel-header">
+          <span class="sel-badge" id="event-badge">EVENTO</span>
+        </div>
+        <h2 class="event-title" id="event-title">Título do Evento</h2>
+        <p class="event-text" id="event-text"></p>
+        <div class="event-choices" id="event-choices"></div>
+      </div>
+    </div>
+
+    <!-- Tutorial Interativo (Primeiros Passos no Dia 1) -->
+    <aside id="guide-toast" class="guide-toast hidden" role="note" aria-label="Tutorial interativo">
+      <div class="guide-content">
+        <div class="guide-head-row">
+          <span class="guide-step" id="guide-step">PASSO 1/5 · CÂMERA</span>
+          <button type="button" id="btn-guide-close" class="guide-skip-btn">Pular Tutorial</button>
+        </div>
+        <p class="guide-text" id="guide-text">Arraste com 1 dedo para mover e use 2 dedos para dar zoom.</p>
+        <div class="guide-progress-track" aria-hidden="true">
+          <div class="guide-progress-fill" id="guide-progress-fill" style="width:20%"></div>
+        </div>
+      </div>
+      <div class="guide-actions">
+        <button type="button" id="btn-guide-next" class="gear-mini-btn">Avançar</button>
+      </div>
+    </aside>
+
+    <!-- Manual de Sobrevivência (Guia Completo em 4 Abas) -->
+    <div id="manual-modal" class="event-modal hidden" role="dialog" aria-modal="true" aria-label="Manual de Sobrevivência">
+      <div class="event-card manual-card">
+        <div class="sel-header">
+          <span class="sel-badge">MANUAL DE SOBREVIVÊNCIA</span>
+          <button type="button" class="sel-close" id="btn-manual-close" aria-label="Fechar manual">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+        <div class="strategy-tabs" role="tablist" aria-label="Capítulos do manual" style="margin:6px 0 10px;">
+          <button type="button" class="strat-tab manual-tab active" data-manual="resources" role="tab" aria-selected="true">Recursos</button>
+          <button type="button" class="strat-tab manual-tab" data-manual="building" role="tab" aria-selected="false">Base</button>
+          <button type="button" class="strat-tab manual-tab" data-manual="combat" role="tab" aria-selected="false">Combate</button>
+          <button type="button" class="strat-tab manual-tab" data-manual="expeditions" role="tab" aria-selected="false">Mapa/Leis</button>
+        </div>
+        <div class="manual-body" id="manual-body"></div>
+      </div>
+    </div>
+
+    <!-- Menu de Pausa, Configurações de Áudio e Slots de Save -->
+    <div id="pause-modal" class="event-modal hidden" role="dialog" aria-modal="true" aria-label="Menu de pausa, áudio e saves">
+      <div class="event-card">
+        <div class="sel-header">
+          <span class="sel-badge">PAUSA · CONFIGURAÇÕES</span>
+          <button type="button" class="sel-close" id="btn-pause-close" aria-label="Fechar menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+        <h2 class="event-title">Áudio, Tutorial e Saves</h2>
+        <div class="audio-sliders">
+          <label class="slider-row">
+            <span>Volume de Efeitos (SFX)</span>
+            <strong id="sfx-vol-val">65%</strong>
+            <input type="range" id="slider-sfx" min="0" max="100" value="65" />
+          </label>
+          <label class="slider-row">
+            <span>Volume de Ambiente (Vento)</span>
+            <strong id="amb-vol-val">45%</strong>
+            <input type="range" id="slider-amb" min="0" max="100" value="45" />
+          </label>
+          <label class="toggle-row">
+            <span>Ativar dicas do tutorial em Novo Jogo</span>
+            <input type="checkbox" id="toggle-tutorial" checked />
+          </label>
+        </div>
+
+        <div class="save-section">
+          <span class="sel-action-label">Slots de Save (Auto-save ao amanhecer)</span>
+          <div class="save-slots-list" id="save-slots-list"></div>
+          <div class="save-io-row">
+            <button type="button" id="btn-export-save" class="prof-btn">Exportar JSON</button>
+            <button type="button" id="btn-import-save" class="prof-btn">Importar JSON</button>
+            <input type="file" id="input-import-save" accept=".json,application/json" style="display:none;" />
+          </div>
+          <p class="save-feedback" id="save-feedback"></p>
+        </div>
+
+        <div class="pause-footer-row">
+          <button type="button" id="btn-pause-manual" class="prof-btn">? Manual</button>
+          <button type="button" id="btn-pause-mainmenu" class="prof-btn">Menu Principal</button>
+        </div>
+
+        <button type="button" id="btn-pause-resume" class="action-btn" style="width:100%; margin-top:8px;">Continuar Jogo</button>
+      </div>
+    </div>
+
+    <!-- Dica sutil inicial (desaparece após primeira interação) -->
+    <div id="gesture-hint" class="gesture-hint" aria-hidden="true">
+      Arraste com 1 dedo · Pinça para zoom · Toque para inspecionar
+    </div>
+  </div>
+
+  <script defer src="./bundle.js"></script>
+</body>
+</html>

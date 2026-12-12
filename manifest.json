@@ -1,0 +1,26 @@
+{
+  "name": "Último Refúgio — Sobrevivência Isométrica",
+  "short_name": "Último Refúgio",
+  "description": "Jogo de estratégia e sobrevivência pós-apocalíptica em visão isométrica 2.5D, offline e sem anúncios.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e0f",
+  "theme_color": "#0d1112",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
