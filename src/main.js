@@ -243,20 +243,46 @@ function recomputePlacementState(placement) {
   placement.reason = validCount > 0 ? '' : firstError || 'Posição bloqueada';
 }
 
-function addLineToPlacement(placement, fromCol, fromRow, toCol, toRow) {
-  const steps = Math.max(1, Math.abs(toCol - fromCol), Math.abs(toRow - fromRow));
-  const existing = new Set(placement.cells.map((c) => `${c.col},${c.row}`));
+function updatePreviewPathOnDrag(placement, toCol, toRow) {
+  const path = placement.previewPath;
+  if (!path || path.length === 0) {
+    placement.previewPath = [{ col: toCol, row: toRow, valid: false, reason: '' }];
+    placement.cells = placement.previewPath;
+    recomputePlacementState(placement);
+    return;
+  }
 
-  for (let i = 0; i <= steps; i++) {
+  const last = path[path.length - 1];
+  if (last.col === toCol && last.row === toRow) return;
+
+  // Backtrack direto: se o dedo voltou para a penúltima ou qualquer célula já marcada na prévia
+  const directIdx = path.findIndex((c) => c.col === toCol && c.row === toRow);
+  if (directIdx !== -1 && directIdx < path.length - 1) {
+    path.splice(directIdx + 1);
+    placement.cells = path;
+    recomputePlacementState(placement);
+    return;
+  }
+
+  // Interpola passos entre a última célula e a atual (evita pular tiles em arrastes rápidos)
+  const steps = Math.max(1, Math.abs(toCol - last.col), Math.abs(toRow - last.row));
+  for (let i = 1; i <= steps; i++) {
     const t = i / steps;
-    const c = Math.round(fromCol + (toCol - fromCol) * t);
-    const r = Math.round(fromRow + (toRow - fromRow) * t);
-    const key = `${c},${r}`;
-    if (!existing.has(key)) {
-      existing.add(key);
-      placement.cells.push({ col: c, row: r, valid: false, reason: '' });
+    const c = Math.round(last.col + (toCol - last.col) * t);
+    const r = Math.round(last.row + (toRow - last.row) * t);
+    const curLast = path[path.length - 1];
+    if (curLast.col === c && curLast.row === r) continue;
+
+    const existingIdx = path.findIndex((item) => item.col === c && item.row === r);
+    if (existingIdx !== -1) {
+      // Passou por cima de célula já marcada -> desfaz células posteriores
+      path.splice(existingIdx + 1);
+    } else {
+      path.push({ col: c, row: r, valid: false, reason: '' });
     }
   }
+
+  placement.cells = path;
   recomputePlacementState(placement);
 }
 
@@ -509,9 +535,11 @@ const ui = new GameUI({
     ui.setBuildSheetOpen(false, state.resources);
     state.showGrid = true;
     const init = findInitialPlacementTile(blueprint);
+    const initialPath = [{ col: init.col, row: init.row, valid: false, reason: '' }];
     state.placement = {
       blueprint,
-      cells: [{ col: init.col, row: init.row, valid: false, reason: '' }],
+      previewPath: initialPath,
+      cells: initialPath,
       validCount: 0,
       totalCost: {},
       valid: false,
@@ -674,7 +702,9 @@ const camera = new TouchCamera(canvas, {
     const { col, row } = worldToGrid(worldPt.x, worldPt.y);
     const ic = Math.round(col);
     const ir = Math.round(row);
-    state.placement.cells = [{ col: ic, row: ir, valid: false, reason: '' }];
+    const freshPath = [{ col: ic, row: ir, valid: false, reason: '' }];
+    state.placement.previewPath = freshPath;
+    state.placement.cells = freshPath;
     state.placement.lastDragCol = ic;
     state.placement.lastDragRow = ir;
     recomputePlacementState(state.placement);
@@ -687,13 +717,7 @@ const camera = new TouchCamera(canvas, {
     const ic = Math.round(col);
     const ir = Math.round(row);
     if (ic === state.placement.lastDragCol && ir === state.placement.lastDragRow) return;
-    addLineToPlacement(
-      state.placement,
-      state.placement.lastDragCol,
-      state.placement.lastDragRow,
-      ic,
-      ir
-    );
+    updatePreviewPathOnDrag(state.placement, ic, ir);
     state.placement.lastDragCol = ic;
     state.placement.lastDragRow = ir;
     ui.updatePlacementBar(state.placement);
@@ -732,7 +756,9 @@ function handleTap(screenX, screenY) {
     const { col, row } = worldToGrid(worldPt.x, worldPt.y);
     const ic = Math.round(col);
     const ir = Math.round(row);
-    state.placement.cells = [{ col: ic, row: ir, valid: false, reason: '' }];
+    const freshPath = [{ col: ic, row: ir, valid: false, reason: '' }];
+    state.placement.previewPath = freshPath;
+    state.placement.cells = freshPath;
     state.placement.lastDragCol = ic;
     state.placement.lastDragRow = ir;
     recomputePlacementState(state.placement);
