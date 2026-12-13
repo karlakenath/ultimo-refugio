@@ -181,24 +181,83 @@ function getActiveSlotSummary() {
 const renderer = new IsoRenderer(canvas);
 let structureCounter = 100;
 
-function validatePlacement(col, row, blueprint) {
+function validateTileTerrain(col, row) {
   if (col < 1 || row < 1 || col >= world.size - 1 || row >= world.size - 1) {
-    return { valid: false, reason: 'Fora dos limites do mapa' };
+    return { ok: false, reason: 'Fora dos limites do mapa' };
   }
   const tile = world.tiles[row][col];
   if (tile.fog > 0.35) {
-    return { valid: false, reason: 'Área oculta pela neblina' };
+    return { ok: false, reason: 'Área oculta pela neblina' };
   }
   if (tile.type === TILE_TYPES.DENSE_FOREST || tile.trees.length > 0) {
-    return { valid: false, reason: 'Terreno ocupado pela floresta' };
+    return { ok: false, reason: 'Terreno ocupado pela floresta' };
   }
   if (tile.structureId) {
-    return { valid: false, reason: 'Já existe uma estrutura neste local' };
+    return { ok: false, reason: 'Já existe uma estrutura neste local' };
   }
-  if (!canAfford(state.resources, blueprint.cost)) {
-    return { valid: false, reason: 'Recursos insuficientes' };
+  return { ok: true, reason: '' };
+}
+
+function recomputePlacementState(placement) {
+  if (!placement || !placement.blueprint) return;
+  const bp = placement.blueprint;
+  const used = {};
+  let validCount = 0;
+  let firstError = '';
+
+  for (const cell of placement.cells) {
+    const terr = validateTileTerrain(cell.col, cell.row);
+    if (!terr.ok) {
+      cell.valid = false;
+      cell.reason = terr.reason;
+      if (!firstError) firstError = terr.reason;
+      continue;
+    }
+
+    // Verifica se ainda há recursos suficientes no estoque acumulado
+    let enough = true;
+    for (const [k, v] of Object.entries(bp.cost || {})) {
+      if ((state.resources[k] || 0) < (used[k] || 0) + v) {
+        enough = false;
+        break;
+      }
+    }
+
+    if (!enough) {
+      cell.valid = false;
+      cell.reason = 'Recursos insuficientes';
+      if (!firstError) firstError = 'Recursos insuficientes';
+    } else {
+      cell.valid = true;
+      cell.reason = '';
+      validCount += 1;
+      for (const [k, v] of Object.entries(bp.cost || {})) {
+        used[k] = (used[k] || 0) + v;
+      }
+    }
   }
-  return { valid: true, reason: '' };
+
+  placement.validCount = validCount;
+  placement.totalCost = used;
+  placement.valid = validCount > 0;
+  placement.reason = validCount > 0 ? '' : firstError || 'Posição bloqueada';
+}
+
+function addLineToPlacement(placement, fromCol, fromRow, toCol, toRow) {
+  const steps = Math.max(1, Math.abs(toCol - fromCol), Math.abs(toRow - fromRow));
+  const existing = new Set(placement.cells.map((c) => `${c.col},${c.row}`));
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const c = Math.round(fromCol + (toCol - fromCol) * t);
+    const r = Math.round(fromRow + (toRow - fromRow) * t);
+    const key = `${c},${r}`;
+    if (!existing.has(key)) {
+      existing.add(key);
+      placement.cells.push({ col: c, row: r, valid: false, reason: '' });
+    }
+  }
+  recomputePlacementState(placement);
 }
 
 function findInitialPlacementTile(blueprint) {
@@ -211,13 +270,14 @@ function findInitialPlacementTile(blueprint) {
       for (let dc = -radius; dc <= radius; dc++) {
         const c = baseCol + dc;
         const r = baseRow + dr;
-        const check = validatePlacement(c, r, blueprint);
-        if (check.valid) return { col: c, row: r, ...check };
+        const terr = validateTileTerrain(c, r);
+        if (terr.ok && canAfford(state.resources, blueprint.cost)) {
+          return { col: c, row: r };
+        }
       }
     }
   }
-  const fallback = validatePlacement(baseCol, baseRow, blueprint);
-  return { col: baseCol, row: baseRow, ...fallback };
+  return { col: baseCol, row: baseRow };
 }
 
 function spendResources(cost) {
@@ -451,25 +511,28 @@ const ui = new GameUI({
     const init = findInitialPlacementTile(blueprint);
     state.placement = {
       blueprint,
-      col: init.col,
-      row: init.row,
-      valid: init.valid,
-      reason: init.reason,
+      cells: [{ col: init.col, row: init.row, valid: false, reason: '' }],
+      validCount: 0,
+      totalCost: {},
+      valid: false,
+      reason: '',
+      lastDragCol: init.col,
+      lastDragRow: init.row,
     };
+    recomputePlacementState(state.placement);
     ui.updatePlacementBar(state.placement);
   },
   onConfirmPlacement: () => {
     if (!state.placement || !state.placement.blueprint) return;
-    const { blueprint, col, row } = state.placement;
-    const check = validatePlacement(col, row, blueprint);
-    if (!check.valid) {
-      state.placement.valid = false;
-      state.placement.reason = check.reason;
+    recomputePlacementState(state.placement);
+    if (state.placement.validCount <= 0) {
       ui.updatePlacementBar(state.placement);
       return;
     }
 
-    spendResources(blueprint.cost);
+    const blueprint = state.placement.blueprint;
+    const validCells = state.placement.cells.filter((c) => c.valid);
+    spendResources(state.placement.totalCost);
 
     let maxInt = blueprint.maxIntegrity;
     if (hasTech(state, 'metal_walls') && (blueprint.kind === 'wall' || blueprint.kind === 'gate')) {
@@ -486,35 +549,43 @@ const ui = new GameUI({
       rangeT = Number((rangeT + 1.5).toFixed(1));
     }
 
-    const newStruct = {
-      id: `${blueprint.kind}-${++structureCounter}`,
-      kind: blueprint.kind,
-      name: blueprint.name,
-      subtitle: blueprint.subtitle,
-      description: blueprint.description,
-      col,
-      row,
-      width: 1,
-      height: 1,
-      integrity: maxInt,
-      maxIntegrity: maxInt,
-      repairable: Boolean(blueprint.repairable),
-      isTrap: Boolean(blueprint.isTrap),
-      repairCost: blueprint.repairCost || null,
-      lightRadius: lightRad,
-      rangeTiles: rangeT,
-      cycleSeconds: blueprint.cycleSeconds || 0,
-      progress: 0,
-    };
+    let lastBuilt = null;
+    for (const cell of validCells) {
+      const newStruct = {
+        id: `${blueprint.kind}-${++structureCounter}`,
+        kind: blueprint.kind,
+        name: blueprint.name,
+        subtitle: blueprint.subtitle,
+        description: blueprint.description,
+        col: cell.col,
+        row: cell.row,
+        width: 1,
+        height: 1,
+        integrity: maxInt,
+        maxIntegrity: maxInt,
+        repairable: Boolean(blueprint.repairable),
+        isTrap: Boolean(blueprint.isTrap),
+        repairCost: blueprint.repairCost || null,
+        lightRadius: lightRad,
+        rangeTiles: rangeT,
+        cycleSeconds: blueprint.cycleSeconds || 0,
+        progress: 0,
+      };
 
-    world.structures.push(newStruct);
-    const tile = world.tiles[row][col];
-    tile.structureId = newStruct.id;
-    tile.props = [];
-    tile.trees = [];
+      world.structures.push(newStruct);
+      const tile = world.tiles[cell.row][cell.col];
+      tile.structureId = newStruct.id;
+      tile.props = [];
+      tile.trees = [];
+      spawnDustBurst(world, cell.col, cell.row);
+      lastBuilt = newStruct;
+
+      if (blueprint.popBonus) {
+        state.resources.maxPopulation += blueprint.popBonus;
+      }
+    }
 
     sound.playBuildHammer();
-    spawnDustBurst(world, col, row);
 
     if (blueprint.kind === 'garden' || blueprint.kind === 'rain_collector') {
       ui.completeTutorialStep('food_water');
@@ -523,15 +594,20 @@ const ui = new GameUI({
       ui.completeTutorialStep('defense');
     }
 
-    if (blueprint.popBonus) {
-      state.resources.maxPopulation += blueprint.popBonus;
-      spawnFloatingText(world, col, row, `+${blueprint.popBonus} População Máx.`, '#b6d9a8');
-    } else {
-      spawnFloatingText(world, col, row, `${blueprint.name} construída`, '#e8c47a');
+    if (lastBuilt) {
+      const msg =
+        validCells.length > 1
+          ? `${validCells.length}x ${blueprint.name} construídas`
+          : blueprint.popBonus
+            ? `+${blueprint.popBonus} População Máx.`
+            : `${blueprint.name} construída`;
+      spawnFloatingText(world, lastBuilt.col, lastBuilt.row, msg, '#e8c47a');
     }
 
     exitPlacementMode();
-    state.selected = { type: 'structure', entity: newStruct };
+    if (lastBuilt) {
+      state.selected = { type: 'structure', entity: lastBuilt };
+    }
     ui.updateResources(state.resources);
     ui.updateSelection(state.selected, state);
   },
@@ -591,6 +667,42 @@ const camera = new TouchCamera(canvas, {
       ui.completeTutorialStep('camera');
     }
   },
+  isBuildDragMode: () => Boolean(!state.inMainMenu && state.placement && state.placement.blueprint),
+  onBuildDragStart: (screenX, screenY) => {
+    if (!state.placement || !state.placement.blueprint) return;
+    const worldPt = screenToWorld(screenX, screenY, camera, renderer.width, renderer.height);
+    const { col, row } = worldToGrid(worldPt.x, worldPt.y);
+    const ic = Math.round(col);
+    const ir = Math.round(row);
+    state.placement.cells = [{ col: ic, row: ir, valid: false, reason: '' }];
+    state.placement.lastDragCol = ic;
+    state.placement.lastDragRow = ir;
+    recomputePlacementState(state.placement);
+    ui.updatePlacementBar(state.placement);
+  },
+  onBuildDragMove: (screenX, screenY) => {
+    if (!state.placement || !state.placement.blueprint) return;
+    const worldPt = screenToWorld(screenX, screenY, camera, renderer.width, renderer.height);
+    const { col, row } = worldToGrid(worldPt.x, worldPt.y);
+    const ic = Math.round(col);
+    const ir = Math.round(row);
+    if (ic === state.placement.lastDragCol && ir === state.placement.lastDragRow) return;
+    addLineToPlacement(
+      state.placement,
+      state.placement.lastDragCol,
+      state.placement.lastDragRow,
+      ic,
+      ir
+    );
+    state.placement.lastDragCol = ic;
+    state.placement.lastDragRow = ir;
+    ui.updatePlacementBar(state.placement);
+  },
+  onBuildDragEnd: () => {
+    if (!state.placement) return;
+    recomputePlacementState(state.placement);
+    ui.updatePlacementBar(state.placement);
+  },
 });
 
 // Centraliza inicialmente na Casa na Árvore
@@ -620,11 +732,10 @@ function handleTap(screenX, screenY) {
     const { col, row } = worldToGrid(worldPt.x, worldPt.y);
     const ic = Math.round(col);
     const ir = Math.round(row);
-    const check = validatePlacement(ic, ir, state.placement.blueprint);
-    state.placement.col = ic;
-    state.placement.row = ir;
-    state.placement.valid = check.valid;
-    state.placement.reason = check.reason;
+    state.placement.cells = [{ col: ic, row: ir, valid: false, reason: '' }];
+    state.placement.lastDragCol = ic;
+    state.placement.lastDragRow = ir;
+    recomputePlacementState(state.placement);
     ui.updatePlacementBar(state.placement);
     return;
   }
@@ -819,13 +930,7 @@ function frame(now) {
       ui.updateSelection(state.selected, state);
     }
     if (state.placement && state.placement.blueprint) {
-      const check = validatePlacement(
-        state.placement.col,
-        state.placement.row,
-        state.placement.blueprint
-      );
-      state.placement.valid = check.valid;
-      state.placement.reason = check.reason;
+      recomputePlacementState(state.placement);
       ui.updatePlacementBar(state.placement);
     }
   }

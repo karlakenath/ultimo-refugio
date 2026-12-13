@@ -2392,13 +2392,31 @@ function _pickEnemyTarget(world, enemy) {
   return best;
 }
 
-function _findBlockingDefense(world, col, row) {
+function _findBlockingDefense(world, curCol, curRow, nextCol, nextRow) {
+  const isSolid = (s) =>
+    s.integrity > 0 && (s.kind === 'wall' || s.kind === 'gate' || s.kind === 'watchpost');
+
+  // 1. Colisão direta (raio 0.78 bloqueia inclusive o ponto médio diagonal 0.707 entre duas muralhas)
   for (const s of world.structures) {
-    if (s.integrity <= 0) continue;
-    if (s.kind !== 'wall' && s.kind !== 'gate' && s.kind !== 'watchpost') continue;
-    const d = Math.hypot(col - s.col, row - s.row);
-    if (d < 0.72) return s;
+    if (!isSolid(s)) continue;
+    if (Math.hypot(nextCol - s.col, nextRow - s.row) < 0.78) {
+      return s;
+    }
   }
+
+  // 2. Bloqueio explícito de quina diagonal entre duas muralhas ortogonais adjacentes
+  const c0 = Math.round(curCol);
+  const r0 = Math.round(curRow);
+  const c1 = Math.round(nextCol);
+  const r1 = Math.round(nextRow);
+  if (c0 !== c1 && r0 !== r1) {
+    const cornerA = world.structures.find((s) => isSolid(s) && s.col === c1 && s.row === r0);
+    const cornerB = world.structures.find((s) => isSolid(s) && s.col === c0 && s.row === r1);
+    if (cornerA && cornerB) {
+      return cornerA;
+    }
+  }
+
   return null;
 }
 
@@ -2495,8 +2513,8 @@ function _updateEnemies(world, state, simDt, phase) {
       const nextCol = enemy.col + (dx / target.dist) * step;
       const nextRow = enemy.row + (dy / target.dist) * step;
 
-      // Impede atravessar muralhas/portões intactos: colide e ataca a barreira
-      const blocker = _findBlockingDefense(world, nextCol, nextRow);
+      // Impede atravessar muralhas/portões intactos ou quinas diagonais: colide e ataca a barreira
+      const blocker = _findBlockingDefense(world, enemy.col, enemy.row, nextCol, nextRow);
       if (blocker) {
         if (enemy.cooldownTimer <= 0) {
           enemy.cooldownTimer = enemy.attackCooldown;
@@ -2834,11 +2852,26 @@ function _advanceSurvivorAI(world, state, surv, idx, phase, refs) {
 
   // ===== src/camera.js =====
 class TouchCamera {
-  constructor(canvas, { onTap, onFirstInteraction } = {}) {
+  constructor(
+    canvas,
+    {
+      onTap,
+      onFirstInteraction,
+      isBuildDragMode,
+      onBuildDragStart,
+      onBuildDragMove,
+      onBuildDragEnd,
+    } = {}
+  ) {
     this.canvas = canvas;
     this.onTap = onTap;
     this.onFirstInteraction = onFirstInteraction;
+    this.isBuildDragMode = isBuildDragMode || (() => false);
+    this.onBuildDragStart = onBuildDragStart || null;
+    this.onBuildDragMove = onBuildDragMove || null;
+    this.onBuildDragEnd = onBuildDragEnd || null;
     this.hasInteracted = false;
+    this.isBuildDragging = false;
 
     const centerWorld = gridToWorld(MAP_SIZE * 0.5, MAP_SIZE * 0.5);
     this.x = centerWorld.x;
@@ -2902,6 +2935,7 @@ class TouchCamera {
       if (this.pointers.size === 1) {
         this.wasPinching = false;
         this.isDragging = false;
+        this.isBuildDragging = false;
         this.primaryStart = {
           id: e.pointerId,
           x: e.clientX,
@@ -2910,7 +2944,17 @@ class TouchCamera {
           lastY: e.clientY,
           time: performance.now(),
         };
+
+        if (this.isBuildDragMode() && this.onBuildDragStart) {
+          this.isBuildDragging = true;
+          const rect = el.getBoundingClientRect();
+          this.onBuildDragStart(e.clientX - rect.left, e.clientY - rect.top);
+        }
       } else if (this.pointers.size === 2) {
+        if (this.isBuildDragging) {
+          this.isBuildDragging = false;
+          if (this.onBuildDragEnd) this.onBuildDragEnd(true);
+        }
         this.wasPinching = true;
         this.isDragging = false;
         const pts = Array.from(this.pointers.values());
@@ -2927,6 +2971,15 @@ class TouchCamera {
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (this.pointers.size === 1 && !this.wasPinching && this.primaryStart) {
+        if (this.isBuildDragging && this.onBuildDragMove) {
+          this._notifyInteraction();
+          const rect = el.getBoundingClientRect();
+          this.onBuildDragMove(e.clientX - rect.left, e.clientY - rect.top);
+          this.primaryStart.lastX = e.clientX;
+          this.primaryStart.lastY = e.clientY;
+          return;
+        }
+
         const dx = e.clientX - this.primaryStart.lastX;
         const dy = e.clientY - this.primaryStart.lastY;
         const totalDist = Math.hypot(
@@ -2991,6 +3044,16 @@ class TouchCamera {
 
       if (this.pointers.size === 0) {
         this.canvas.classList.remove('dragging');
+
+        if (this.isBuildDragging) {
+          this.isBuildDragging = false;
+          if (this.onBuildDragEnd) this.onBuildDragEnd(false);
+          this.primaryStart = null;
+          this.isDragging = false;
+          this.lastPinchDist = 0;
+          this.lastPinchMid = null;
+          return;
+        }
 
         // Verifica se foi um toque simples (tap)
         if (!this.wasPinching && !this.isDragging && this.primaryStart) {
@@ -3726,14 +3789,21 @@ class IsoRenderer {
       const pos = gridToWorld(s.col + (s.width - 1) * 0.5, s.row + (s.height - 1) * 0.5);
       this._drawRangeCircle(ctx, pos.x, pos.y, s.rangeTiles, 'rgba(216, 170, 88, 0.78)');
     }
-    if (state.placement && state.placement.blueprint && state.placement.blueprint.rangeTiles) {
-      const pos = gridToWorld(state.placement.col, state.placement.row);
+    if (
+      state.placement &&
+      state.placement.blueprint &&
+      state.placement.blueprint.rangeTiles &&
+      state.placement.cells &&
+      state.placement.cells.length > 0
+    ) {
+      const lastCell = state.placement.cells[state.placement.cells.length - 1];
+      const pos = gridToWorld(lastCell.col, lastCell.row);
       this._drawRangeCircle(
         ctx,
         pos.x,
         pos.y,
         state.placement.blueprint.rangeTiles,
-        state.placement.valid ? 'rgba(116, 206, 130, 0.78)' : 'rgba(220, 88, 88, 0.72)'
+        lastCell.valid ? 'rgba(116, 206, 130, 0.78)' : 'rgba(220, 88, 88, 0.72)'
       );
     }
 
@@ -3773,18 +3843,25 @@ class IsoRenderer {
       }
     }
 
+    // Índice rápido de células conectáveis (muralhas e portões construídos + prévia atual)
+    const wallLookup = this._buildWallLookup(world, state.placement);
+
     for (const s of world.structures) {
       const centerCol = s.col + (s.width - 1) * 0.5;
       const centerRow = s.row + (s.height - 1) * 0.5;
       const isSelected = state.selected && state.selected.type === 'structure' && state.selected.entity.id === s.id;
       const depth = s.col + s.width - 1 + (s.row + s.height - 1) + 0.25;
+      const conns =
+        s.kind === 'wall' || s.kind === 'gate'
+          ? this._getWallConnections(wallLookup, s.col, s.row)
+          : null;
 
       drawList.push({
         depth,
         draw: () => {
           const pos = gridToWorld(centerCol, centerRow);
           const sv = this._getLocalShadowVec(pos.x, pos.y, firePos, lighting, elapsed);
-          this._drawStructureByKind(ctx, s.kind, pos.x, pos.y, lighting, sv, elapsed, isSelected, s.integrity);
+          this._drawStructureByKind(ctx, s.kind, pos.x, pos.y, lighting, sv, elapsed, isSelected, s.integrity, conns);
           if (s.repairable && s.integrity < s.maxIntegrity - 0.5) {
             this._drawIntegrityBar(ctx, pos.x, pos.y + 13, s.integrity / s.maxIntegrity);
           }
@@ -3818,13 +3895,19 @@ class IsoRenderer {
       }
     }
 
-    if (state.placement && state.placement.blueprint) {
-      const pl = state.placement;
-      const pos = gridToWorld(pl.col, pl.row);
-      drawList.push({
-        depth: pl.col + pl.row + 0.45,
-        draw: () => this._drawPlacementPreview(ctx, pos.x, pos.y, pl, lighting, elapsed),
-      });
+    if (state.placement && state.placement.blueprint && state.placement.cells) {
+      const bp = state.placement.blueprint;
+      for (const cell of state.placement.cells) {
+        const pos = gridToWorld(cell.col, cell.row);
+        const conns =
+          bp.kind === 'wall' || bp.kind === 'gate'
+            ? this._getWallConnections(wallLookup, cell.col, cell.row)
+            : null;
+        drawList.push({
+          depth: cell.col + cell.row + 0.45,
+          draw: () => this._drawPlacementPreview(ctx, pos.x, pos.y, bp, cell.valid, lighting, elapsed, conns),
+        });
+      }
     }
 
     for (let i = 0; i < world.survivors.length; i++) {
@@ -5175,7 +5258,36 @@ class IsoRenderer {
     }
   }
 
-  _drawStructureByKind(ctx, kind, x, y, lighting, sv, elapsed, isSelected, integrity = 100) {
+  _buildWallLookup(world, placement) {
+    const set = new Set();
+    for (const s of world.structures) {
+      if (s.kind === 'wall' || s.kind === 'gate') {
+        set.add(`${s.col},${s.row}`);
+      }
+    }
+    if (
+      placement &&
+      placement.blueprint &&
+      (placement.blueprint.kind === 'wall' || placement.blueprint.kind === 'gate') &&
+      placement.cells
+    ) {
+      for (const cell of placement.cells) {
+        if (cell.valid) set.add(`${cell.col},${cell.row}`);
+      }
+    }
+    return set;
+  }
+
+  _getWallConnections(wallLookup, col, row) {
+    return {
+      ne: wallLookup.has(`${col},${row - 1}`),
+      se: wallLookup.has(`${col + 1},${row}`),
+      sw: wallLookup.has(`${col},${row + 1}`),
+      nw: wallLookup.has(`${col - 1},${row}`),
+    };
+  }
+
+  _drawStructureByKind(ctx, kind, x, y, lighting, sv, elapsed, isSelected, integrity = 100, conns = null) {
     switch (kind) {
       case 'treehouse':
         return this._drawTreehouse(ctx, x, y, lighting, sv, elapsed, isSelected);
@@ -5186,9 +5298,9 @@ class IsoRenderer {
       case 'watchpost':
         return this._drawWatchpost(ctx, x, y, lighting, sv, elapsed, isSelected);
       case 'wall':
-        return this._drawWall(ctx, x, y, sv, isSelected);
+        return this._drawWall(ctx, x, y, sv, isSelected, conns);
       case 'gate':
-        return this._drawGate(ctx, x, y, lighting, sv, elapsed, isSelected);
+        return this._drawGate(ctx, x, y, lighting, sv, elapsed, isSelected, conns);
       case 'watchtower':
         return this._drawWatchtower(ctx, x, y, lighting, sv, elapsed, isSelected);
       case 'garden':
@@ -5239,10 +5351,9 @@ class IsoRenderer {
     ctx.restore();
   }
 
-  _drawPlacementPreview(ctx, x, y, placement, lighting, elapsed) {
+  _drawPlacementPreview(ctx, x, y, blueprint, valid, lighting, elapsed, conns = null) {
     const hw = TILE_WIDTH * 0.5;
     const hh = TILE_HEIGHT * 0.5;
-    const valid = placement.valid;
 
     ctx.save();
     ctx.beginPath();
@@ -5252,15 +5363,15 @@ class IsoRenderer {
     ctx.lineTo(x - hw, y);
     ctx.closePath();
 
-    ctx.fillStyle = valid ? 'rgba(92, 188, 108, 0.32)' : 'rgba(214, 72, 72, 0.36)';
+    ctx.fillStyle = valid ? 'rgba(92, 188, 108, 0.34)' : 'rgba(214, 72, 72, 0.38)';
     ctx.fill();
     ctx.strokeStyle = valid ? '#7ee08e' : '#f07171';
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.globalAlpha = valid ? 0.78 : 0.5;
+    ctx.globalAlpha = valid ? 0.78 : 0.45;
     const sv = { dx: lighting.shadowDx, dy: lighting.shadowDy, alpha: 0.2 };
-    this._drawStructureByKind(ctx, placement.blueprint.kind, x, y, lighting, sv, elapsed, false);
+    this._drawStructureByKind(ctx, blueprint.kind, x, y, lighting, sv, elapsed, false, 100, conns);
     ctx.restore();
   }
 
@@ -5337,7 +5448,10 @@ class IsoRenderer {
     ctx.restore();
   }
 
-  _drawWall(ctx, x, y, sv, isSelected) {
+  /**
+   * Muralha com Auto-Tiling Isométrico (retas, cantos 90°, junções em T e cruz sem vãos)
+   */
+  _drawWall(ctx, x, y, sv, isSelected, conns) {
     ctx.save();
     ctx.translate(x, y);
     if (isSelected) {
@@ -5347,32 +5461,94 @@ class IsoRenderer {
       ctx.ellipse(0, 2, 23, 11, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    this._drawAmbientOcclusion(ctx, 20, 8.5, 0.44);
+    this._drawAmbientOcclusion(ctx, 20, 9.5, 0.44);
     ctx.fillStyle = `rgba(5, 8, 7, ${sv.alpha.toFixed(2)})`;
     ctx.beginPath();
-    ctx.ellipse(sv.dx * 0.45, sv.dy * 0.4 + 2.5, 21, 9, 0, 0, Math.PI * 2);
+    ctx.ellipse(sv.dx * 0.45, sv.dy * 0.4 + 2.5, 20, 9, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    for (let i = -16; i <= 16; i += 5.3) {
-      const h = 18 + (Math.abs(i) % 3);
-      ctx.fillStyle = i % 2 === 0 ? '#5c432e' : '#4d3725';
+    const c = conns || { ne: false, se: false, sw: false, nw: false };
+    const hasAny = c.ne || c.se || c.sw || c.nw;
+
+    // Helper: desenha um segmento contínuo de paliçada do centro (0,0) até (tx,ty)
+    const drawSegment = (tx, ty) => {
+      const steps = 4;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const px = tx * t;
+        const py = ty * t;
+        const h = 19 + (i % 2) * 1.6;
+        ctx.fillStyle = i % 2 === 0 ? '#5e442f' : '#4d3725';
+        ctx.beginPath();
+        ctx.moveTo(px - 2.6, py + 2);
+        ctx.lineTo(px - 2.6, py - h + 4);
+        ctx.lineTo(px, py - h);
+        ctx.lineTo(px + 2.6, py - h + 4);
+        ctx.lineTo(px + 2.6, py + 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Travessa dupla conectando as estacas
+      ctx.strokeStyle = '#382618';
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
-      ctx.moveTo(i - 2.3, 4);
-      ctx.lineTo(i - 2.3, -h + 4);
-      ctx.lineTo(i, -h);
-      ctx.lineTo(i + 2.3, -h + 4);
-      ctx.lineTo(i + 2.3, 4);
+      ctx.moveTo(0, -7);
+      ctx.lineTo(tx, ty - 7);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#75593f';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.lineTo(tx, ty - 8);
+      ctx.stroke();
+    };
+
+    // Desenha segmentos traseiros primeiro (NE, NW), depois pilar central, depois frontais (SE, SW)
+    if (c.ne) drawSegment(17.5, -8.8);
+    if (c.nw) drawSegment(-17.5, -8.8);
+
+    if (!hasAny) {
+      // Muralha isolada (segmento padrão)
+      for (let i = -14; i <= 14; i += 4.6) {
+        const h = 18.5 + (Math.abs(Math.round(i)) % 3);
+        ctx.fillStyle = Math.round(i) % 2 === 0 ? '#5c432e' : '#4d3725';
+        ctx.beginPath();
+        ctx.moveTo(i - 2.3, 3);
+        ctx.lineTo(i - 2.3, -h + 4);
+        ctx.lineTo(i, -h);
+        ctx.lineTo(i + 2.3, -h + 4);
+        ctx.lineTo(i + 2.3, 3);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#3b291b';
+      ctx.fillRect(-17, -8, 34, 3.2);
+      ctx.fillStyle = '#6e543b';
+      ctx.fillRect(-17, -9, 34, 1.5);
+    } else {
+      // Poste de canto/junção central reforçado
+      ctx.fillStyle = '#473221';
+      ctx.beginPath();
+      ctx.moveTo(-3.6, 3);
+      ctx.lineTo(-3.6, -21);
+      ctx.lineTo(0, -24);
+      ctx.lineTo(3.6, -21);
+      ctx.lineTo(3.6, 3);
       ctx.closePath();
       ctx.fill();
+
+      ctx.fillStyle = '#6a4e36';
+      ctx.fillRect(-3.6, -20, 3.4, 22);
     }
-    ctx.fillStyle = '#3b291b';
-    ctx.fillRect(-19, -8, 38, 3.2);
-    ctx.fillStyle = '#6e543b';
-    ctx.fillRect(-19, -9, 38, 1.5);
+
+    if (c.se) drawSegment(17.5, 8.8);
+    if (c.sw) drawSegment(-17.5, 8.8);
+
     ctx.restore();
   }
 
-  _drawGate(ctx, x, y, lighting, sv, elapsed, isSelected) {
+  _drawGate(ctx, x, y, lighting, sv, elapsed, isSelected, conns) {
     ctx.save();
     ctx.translate(x, y);
     if (isSelected) {
@@ -5387,6 +5563,16 @@ class IsoRenderer {
     ctx.beginPath();
     ctx.ellipse(sv.dx * 0.55, sv.dy * 0.45 + 3, 24, 10.5, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Conectores laterais às muralhas adjacentes (elimina qualquer vão entre Portão e Muralha)
+    if (conns) {
+      ctx.strokeStyle = '#5a422d';
+      ctx.lineWidth = 5;
+      if (conns.ne) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(18, -19); ctx.stroke(); }
+      if (conns.nw) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(-18, -19); ctx.stroke(); }
+      if (conns.se) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(18, -1); ctx.stroke(); }
+      if (conns.sw) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(-18, -1); ctx.stroke(); }
+    }
 
     ctx.fillStyle = '#4a3524';
     ctx.fillRect(-20, -24, 6, 28);
@@ -7249,12 +7435,25 @@ class GameUI {
     document.body.classList.toggle('placement-open', active);
     if (!active) return;
 
-    this.el.placementName.textContent = placement.blueprint.name;
-    this.el.placementHint.textContent = placement.valid
-      ? `Toque no mapa para mover · Custo: ${formatCostShort(placement.blueprint.cost)}`
-      : placement.reason || 'Posição bloqueada';
-    this.el.placementHint.classList.toggle('error', !placement.valid);
-    this.el.placeConfirm.disabled = !placement.valid;
+    const count = placement.validCount || 0;
+    const totalCells = placement.cells ? placement.cells.length : 0;
+    const bp = placement.blueprint;
+
+    this.el.placementName.textContent =
+      count > 1 ? `${count}x ${bp.name}` : bp.name;
+
+    if (count > 0) {
+      const costText = formatCostShort(placement.totalCost || bp.cost);
+      const blockedNote = totalCells > count ? ` (${totalCells - count} bloq.)` : '';
+      this.el.placementHint.textContent = `${costText}${blockedNote} · Arraste p/ desenhar · 2 dedos p/ mover`;
+      this.el.placementHint.classList.remove('error');
+      this.el.placeConfirm.disabled = false;
+    } else {
+      this.el.placementHint.textContent =
+        placement.reason || 'Posição bloqueada ou sem recursos';
+      this.el.placementHint.classList.add('error');
+      this.el.placeConfirm.disabled = true;
+    }
   }
 
   updateSelection(selected, state) {
@@ -7718,24 +7917,83 @@ function getActiveSlotSummary() {
 const renderer = new IsoRenderer(canvas);
 let structureCounter = 100;
 
-function validatePlacement(col, row, blueprint) {
+function validateTileTerrain(col, row) {
   if (col < 1 || row < 1 || col >= world.size - 1 || row >= world.size - 1) {
-    return { valid: false, reason: 'Fora dos limites do mapa' };
+    return { ok: false, reason: 'Fora dos limites do mapa' };
   }
   const tile = world.tiles[row][col];
   if (tile.fog > 0.35) {
-    return { valid: false, reason: 'Área oculta pela neblina' };
+    return { ok: false, reason: 'Área oculta pela neblina' };
   }
   if (tile.type === TILE_TYPES.DENSE_FOREST || tile.trees.length > 0) {
-    return { valid: false, reason: 'Terreno ocupado pela floresta' };
+    return { ok: false, reason: 'Terreno ocupado pela floresta' };
   }
   if (tile.structureId) {
-    return { valid: false, reason: 'Já existe uma estrutura neste local' };
+    return { ok: false, reason: 'Já existe uma estrutura neste local' };
   }
-  if (!canAfford(state.resources, blueprint.cost)) {
-    return { valid: false, reason: 'Recursos insuficientes' };
+  return { ok: true, reason: '' };
+}
+
+function recomputePlacementState(placement) {
+  if (!placement || !placement.blueprint) return;
+  const bp = placement.blueprint;
+  const used = {};
+  let validCount = 0;
+  let firstError = '';
+
+  for (const cell of placement.cells) {
+    const terr = validateTileTerrain(cell.col, cell.row);
+    if (!terr.ok) {
+      cell.valid = false;
+      cell.reason = terr.reason;
+      if (!firstError) firstError = terr.reason;
+      continue;
+    }
+
+    // Verifica se ainda há recursos suficientes no estoque acumulado
+    let enough = true;
+    for (const [k, v] of Object.entries(bp.cost || {})) {
+      if ((state.resources[k] || 0) < (used[k] || 0) + v) {
+        enough = false;
+        break;
+      }
+    }
+
+    if (!enough) {
+      cell.valid = false;
+      cell.reason = 'Recursos insuficientes';
+      if (!firstError) firstError = 'Recursos insuficientes';
+    } else {
+      cell.valid = true;
+      cell.reason = '';
+      validCount += 1;
+      for (const [k, v] of Object.entries(bp.cost || {})) {
+        used[k] = (used[k] || 0) + v;
+      }
+    }
   }
-  return { valid: true, reason: '' };
+
+  placement.validCount = validCount;
+  placement.totalCost = used;
+  placement.valid = validCount > 0;
+  placement.reason = validCount > 0 ? '' : firstError || 'Posição bloqueada';
+}
+
+function addLineToPlacement(placement, fromCol, fromRow, toCol, toRow) {
+  const steps = Math.max(1, Math.abs(toCol - fromCol), Math.abs(toRow - fromRow));
+  const existing = new Set(placement.cells.map((c) => `${c.col},${c.row}`));
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const c = Math.round(fromCol + (toCol - fromCol) * t);
+    const r = Math.round(fromRow + (toRow - fromRow) * t);
+    const key = `${c},${r}`;
+    if (!existing.has(key)) {
+      existing.add(key);
+      placement.cells.push({ col: c, row: r, valid: false, reason: '' });
+    }
+  }
+  recomputePlacementState(placement);
 }
 
 function findInitialPlacementTile(blueprint) {
@@ -7748,13 +8006,14 @@ function findInitialPlacementTile(blueprint) {
       for (let dc = -radius; dc <= radius; dc++) {
         const c = baseCol + dc;
         const r = baseRow + dr;
-        const check = validatePlacement(c, r, blueprint);
-        if (check.valid) return { col: c, row: r, ...check };
+        const terr = validateTileTerrain(c, r);
+        if (terr.ok && canAfford(state.resources, blueprint.cost)) {
+          return { col: c, row: r };
+        }
       }
     }
   }
-  const fallback = validatePlacement(baseCol, baseRow, blueprint);
-  return { col: baseCol, row: baseRow, ...fallback };
+  return { col: baseCol, row: baseRow };
 }
 
 function spendResources(cost) {
@@ -7988,25 +8247,28 @@ const ui = new GameUI({
     const init = findInitialPlacementTile(blueprint);
     state.placement = {
       blueprint,
-      col: init.col,
-      row: init.row,
-      valid: init.valid,
-      reason: init.reason,
+      cells: [{ col: init.col, row: init.row, valid: false, reason: '' }],
+      validCount: 0,
+      totalCost: {},
+      valid: false,
+      reason: '',
+      lastDragCol: init.col,
+      lastDragRow: init.row,
     };
+    recomputePlacementState(state.placement);
     ui.updatePlacementBar(state.placement);
   },
   onConfirmPlacement: () => {
     if (!state.placement || !state.placement.blueprint) return;
-    const { blueprint, col, row } = state.placement;
-    const check = validatePlacement(col, row, blueprint);
-    if (!check.valid) {
-      state.placement.valid = false;
-      state.placement.reason = check.reason;
+    recomputePlacementState(state.placement);
+    if (state.placement.validCount <= 0) {
       ui.updatePlacementBar(state.placement);
       return;
     }
 
-    spendResources(blueprint.cost);
+    const blueprint = state.placement.blueprint;
+    const validCells = state.placement.cells.filter((c) => c.valid);
+    spendResources(state.placement.totalCost);
 
     let maxInt = blueprint.maxIntegrity;
     if (hasTech(state, 'metal_walls') && (blueprint.kind === 'wall' || blueprint.kind === 'gate')) {
@@ -8023,35 +8285,43 @@ const ui = new GameUI({
       rangeT = Number((rangeT + 1.5).toFixed(1));
     }
 
-    const newStruct = {
-      id: `${blueprint.kind}-${++structureCounter}`,
-      kind: blueprint.kind,
-      name: blueprint.name,
-      subtitle: blueprint.subtitle,
-      description: blueprint.description,
-      col,
-      row,
-      width: 1,
-      height: 1,
-      integrity: maxInt,
-      maxIntegrity: maxInt,
-      repairable: Boolean(blueprint.repairable),
-      isTrap: Boolean(blueprint.isTrap),
-      repairCost: blueprint.repairCost || null,
-      lightRadius: lightRad,
-      rangeTiles: rangeT,
-      cycleSeconds: blueprint.cycleSeconds || 0,
-      progress: 0,
-    };
+    let lastBuilt = null;
+    for (const cell of validCells) {
+      const newStruct = {
+        id: `${blueprint.kind}-${++structureCounter}`,
+        kind: blueprint.kind,
+        name: blueprint.name,
+        subtitle: blueprint.subtitle,
+        description: blueprint.description,
+        col: cell.col,
+        row: cell.row,
+        width: 1,
+        height: 1,
+        integrity: maxInt,
+        maxIntegrity: maxInt,
+        repairable: Boolean(blueprint.repairable),
+        isTrap: Boolean(blueprint.isTrap),
+        repairCost: blueprint.repairCost || null,
+        lightRadius: lightRad,
+        rangeTiles: rangeT,
+        cycleSeconds: blueprint.cycleSeconds || 0,
+        progress: 0,
+      };
 
-    world.structures.push(newStruct);
-    const tile = world.tiles[row][col];
-    tile.structureId = newStruct.id;
-    tile.props = [];
-    tile.trees = [];
+      world.structures.push(newStruct);
+      const tile = world.tiles[cell.row][cell.col];
+      tile.structureId = newStruct.id;
+      tile.props = [];
+      tile.trees = [];
+      spawnDustBurst(world, cell.col, cell.row);
+      lastBuilt = newStruct;
+
+      if (blueprint.popBonus) {
+        state.resources.maxPopulation += blueprint.popBonus;
+      }
+    }
 
     sound.playBuildHammer();
-    spawnDustBurst(world, col, row);
 
     if (blueprint.kind === 'garden' || blueprint.kind === 'rain_collector') {
       ui.completeTutorialStep('food_water');
@@ -8060,15 +8330,20 @@ const ui = new GameUI({
       ui.completeTutorialStep('defense');
     }
 
-    if (blueprint.popBonus) {
-      state.resources.maxPopulation += blueprint.popBonus;
-      spawnFloatingText(world, col, row, `+${blueprint.popBonus} População Máx.`, '#b6d9a8');
-    } else {
-      spawnFloatingText(world, col, row, `${blueprint.name} construída`, '#e8c47a');
+    if (lastBuilt) {
+      const msg =
+        validCells.length > 1
+          ? `${validCells.length}x ${blueprint.name} construídas`
+          : blueprint.popBonus
+            ? `+${blueprint.popBonus} População Máx.`
+            : `${blueprint.name} construída`;
+      spawnFloatingText(world, lastBuilt.col, lastBuilt.row, msg, '#e8c47a');
     }
 
     exitPlacementMode();
-    state.selected = { type: 'structure', entity: newStruct };
+    if (lastBuilt) {
+      state.selected = { type: 'structure', entity: lastBuilt };
+    }
     ui.updateResources(state.resources);
     ui.updateSelection(state.selected, state);
   },
@@ -8128,6 +8403,42 @@ const camera = new TouchCamera(canvas, {
       ui.completeTutorialStep('camera');
     }
   },
+  isBuildDragMode: () => Boolean(!state.inMainMenu && state.placement && state.placement.blueprint),
+  onBuildDragStart: (screenX, screenY) => {
+    if (!state.placement || !state.placement.blueprint) return;
+    const worldPt = screenToWorld(screenX, screenY, camera, renderer.width, renderer.height);
+    const { col, row } = worldToGrid(worldPt.x, worldPt.y);
+    const ic = Math.round(col);
+    const ir = Math.round(row);
+    state.placement.cells = [{ col: ic, row: ir, valid: false, reason: '' }];
+    state.placement.lastDragCol = ic;
+    state.placement.lastDragRow = ir;
+    recomputePlacementState(state.placement);
+    ui.updatePlacementBar(state.placement);
+  },
+  onBuildDragMove: (screenX, screenY) => {
+    if (!state.placement || !state.placement.blueprint) return;
+    const worldPt = screenToWorld(screenX, screenY, camera, renderer.width, renderer.height);
+    const { col, row } = worldToGrid(worldPt.x, worldPt.y);
+    const ic = Math.round(col);
+    const ir = Math.round(row);
+    if (ic === state.placement.lastDragCol && ir === state.placement.lastDragRow) return;
+    addLineToPlacement(
+      state.placement,
+      state.placement.lastDragCol,
+      state.placement.lastDragRow,
+      ic,
+      ir
+    );
+    state.placement.lastDragCol = ic;
+    state.placement.lastDragRow = ir;
+    ui.updatePlacementBar(state.placement);
+  },
+  onBuildDragEnd: () => {
+    if (!state.placement) return;
+    recomputePlacementState(state.placement);
+    ui.updatePlacementBar(state.placement);
+  },
 });
 
 // Centraliza inicialmente na Casa na Árvore
@@ -8157,11 +8468,10 @@ function handleTap(screenX, screenY) {
     const { col, row } = worldToGrid(worldPt.x, worldPt.y);
     const ic = Math.round(col);
     const ir = Math.round(row);
-    const check = validatePlacement(ic, ir, state.placement.blueprint);
-    state.placement.col = ic;
-    state.placement.row = ir;
-    state.placement.valid = check.valid;
-    state.placement.reason = check.reason;
+    state.placement.cells = [{ col: ic, row: ir, valid: false, reason: '' }];
+    state.placement.lastDragCol = ic;
+    state.placement.lastDragRow = ir;
+    recomputePlacementState(state.placement);
     ui.updatePlacementBar(state.placement);
     return;
   }
@@ -8356,13 +8666,7 @@ function frame(now) {
       ui.updateSelection(state.selected, state);
     }
     if (state.placement && state.placement.blueprint) {
-      const check = validatePlacement(
-        state.placement.col,
-        state.placement.row,
-        state.placement.blueprint
-      );
-      state.placement.valid = check.valid;
-      state.placement.reason = check.reason;
+      recomputePlacementState(state.placement);
       ui.updatePlacementBar(state.placement);
     }
   }

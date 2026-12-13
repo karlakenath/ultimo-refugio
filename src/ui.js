@@ -1222,12 +1222,25 @@ export class GameUI {
     document.body.classList.toggle('placement-open', active);
     if (!active) return;
 
-    this.el.placementName.textContent = placement.blueprint.name;
-    this.el.placementHint.textContent = placement.valid
-      ? `Toque no mapa para mover · Custo: ${formatCostShort(placement.blueprint.cost)}`
-      : placement.reason || 'Posição bloqueada';
-    this.el.placementHint.classList.toggle('error', !placement.valid);
-    this.el.placeConfirm.disabled = !placement.valid;
+    const count = placement.validCount || 0;
+    const totalCells = placement.cells ? placement.cells.length : 0;
+    const bp = placement.blueprint;
+
+    this.el.placementName.textContent =
+      count > 1 ? `${count}x ${bp.name}` : bp.name;
+
+    if (count > 0) {
+      const costText = formatCostShort(placement.totalCost || bp.cost);
+      const blockedNote = totalCells > count ? ` (${totalCells - count} bloq.)` : '';
+      this.el.placementHint.textContent = `${costText}${blockedNote} · Arraste p/ desenhar · 2 dedos p/ mover`;
+      this.el.placementHint.classList.remove('error');
+      this.el.placeConfirm.disabled = false;
+    } else {
+      this.el.placementHint.textContent =
+        placement.reason || 'Posição bloqueada ou sem recursos';
+      this.el.placementHint.classList.add('error');
+      this.el.placeConfirm.disabled = true;
+    }
   }
 
   updateSelection(selected, state) {

@@ -2,11 +2,26 @@ import { CAMERA_LIMITS, MAP_SIZE, TILE_WIDTH, TILE_HEIGHT } from './config.js';
 import { gridToWorld, screenToWorld } from './iso.js';
 
 export class TouchCamera {
-  constructor(canvas, { onTap, onFirstInteraction } = {}) {
+  constructor(
+    canvas,
+    {
+      onTap,
+      onFirstInteraction,
+      isBuildDragMode,
+      onBuildDragStart,
+      onBuildDragMove,
+      onBuildDragEnd,
+    } = {}
+  ) {
     this.canvas = canvas;
     this.onTap = onTap;
     this.onFirstInteraction = onFirstInteraction;
+    this.isBuildDragMode = isBuildDragMode || (() => false);
+    this.onBuildDragStart = onBuildDragStart || null;
+    this.onBuildDragMove = onBuildDragMove || null;
+    this.onBuildDragEnd = onBuildDragEnd || null;
     this.hasInteracted = false;
+    this.isBuildDragging = false;
 
     const centerWorld = gridToWorld(MAP_SIZE * 0.5, MAP_SIZE * 0.5);
     this.x = centerWorld.x;
@@ -70,6 +85,7 @@ export class TouchCamera {
       if (this.pointers.size === 1) {
         this.wasPinching = false;
         this.isDragging = false;
+        this.isBuildDragging = false;
         this.primaryStart = {
           id: e.pointerId,
           x: e.clientX,
@@ -78,7 +94,17 @@ export class TouchCamera {
           lastY: e.clientY,
           time: performance.now(),
         };
+
+        if (this.isBuildDragMode() && this.onBuildDragStart) {
+          this.isBuildDragging = true;
+          const rect = el.getBoundingClientRect();
+          this.onBuildDragStart(e.clientX - rect.left, e.clientY - rect.top);
+        }
       } else if (this.pointers.size === 2) {
+        if (this.isBuildDragging) {
+          this.isBuildDragging = false;
+          if (this.onBuildDragEnd) this.onBuildDragEnd(true);
+        }
         this.wasPinching = true;
         this.isDragging = false;
         const pts = Array.from(this.pointers.values());
@@ -95,6 +121,15 @@ export class TouchCamera {
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (this.pointers.size === 1 && !this.wasPinching && this.primaryStart) {
+        if (this.isBuildDragging && this.onBuildDragMove) {
+          this._notifyInteraction();
+          const rect = el.getBoundingClientRect();
+          this.onBuildDragMove(e.clientX - rect.left, e.clientY - rect.top);
+          this.primaryStart.lastX = e.clientX;
+          this.primaryStart.lastY = e.clientY;
+          return;
+        }
+
         const dx = e.clientX - this.primaryStart.lastX;
         const dy = e.clientY - this.primaryStart.lastY;
         const totalDist = Math.hypot(
@@ -159,6 +194,16 @@ export class TouchCamera {
 
       if (this.pointers.size === 0) {
         this.canvas.classList.remove('dragging');
+
+        if (this.isBuildDragging) {
+          this.isBuildDragging = false;
+          if (this.onBuildDragEnd) this.onBuildDragEnd(false);
+          this.primaryStart = null;
+          this.isDragging = false;
+          this.lastPinchDist = 0;
+          this.lastPinchMid = null;
+          return;
+        }
 
         // Verifica se foi um toque simples (tap)
         if (!this.wasPinching && !this.isDragging && this.primaryStart) {

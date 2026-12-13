@@ -988,13 +988,31 @@ function _pickEnemyTarget(world, enemy) {
   return best;
 }
 
-function _findBlockingDefense(world, col, row) {
+function _findBlockingDefense(world, curCol, curRow, nextCol, nextRow) {
+  const isSolid = (s) =>
+    s.integrity > 0 && (s.kind === 'wall' || s.kind === 'gate' || s.kind === 'watchpost');
+
+  // 1. Colisão direta (raio 0.78 bloqueia inclusive o ponto médio diagonal 0.707 entre duas muralhas)
   for (const s of world.structures) {
-    if (s.integrity <= 0) continue;
-    if (s.kind !== 'wall' && s.kind !== 'gate' && s.kind !== 'watchpost') continue;
-    const d = Math.hypot(col - s.col, row - s.row);
-    if (d < 0.72) return s;
+    if (!isSolid(s)) continue;
+    if (Math.hypot(nextCol - s.col, nextRow - s.row) < 0.78) {
+      return s;
+    }
   }
+
+  // 2. Bloqueio explícito de quina diagonal entre duas muralhas ortogonais adjacentes
+  const c0 = Math.round(curCol);
+  const r0 = Math.round(curRow);
+  const c1 = Math.round(nextCol);
+  const r1 = Math.round(nextRow);
+  if (c0 !== c1 && r0 !== r1) {
+    const cornerA = world.structures.find((s) => isSolid(s) && s.col === c1 && s.row === r0);
+    const cornerB = world.structures.find((s) => isSolid(s) && s.col === c0 && s.row === r1);
+    if (cornerA && cornerB) {
+      return cornerA;
+    }
+  }
+
   return null;
 }
 
@@ -1091,8 +1109,8 @@ function _updateEnemies(world, state, simDt, phase) {
       const nextCol = enemy.col + (dx / target.dist) * step;
       const nextRow = enemy.row + (dy / target.dist) * step;
 
-      // Impede atravessar muralhas/portões intactos: colide e ataca a barreira
-      const blocker = _findBlockingDefense(world, nextCol, nextRow);
+      // Impede atravessar muralhas/portões intactos ou quinas diagonais: colide e ataca a barreira
+      const blocker = _findBlockingDefense(world, enemy.col, enemy.row, nextCol, nextRow);
       if (blocker) {
         if (enemy.cooldownTimer <= 0) {
           enemy.cooldownTimer = enemy.attackCooldown;

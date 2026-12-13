@@ -620,14 +620,21 @@ export class IsoRenderer {
       const pos = gridToWorld(s.col + (s.width - 1) * 0.5, s.row + (s.height - 1) * 0.5);
       this._drawRangeCircle(ctx, pos.x, pos.y, s.rangeTiles, 'rgba(216, 170, 88, 0.78)');
     }
-    if (state.placement && state.placement.blueprint && state.placement.blueprint.rangeTiles) {
-      const pos = gridToWorld(state.placement.col, state.placement.row);
+    if (
+      state.placement &&
+      state.placement.blueprint &&
+      state.placement.blueprint.rangeTiles &&
+      state.placement.cells &&
+      state.placement.cells.length > 0
+    ) {
+      const lastCell = state.placement.cells[state.placement.cells.length - 1];
+      const pos = gridToWorld(lastCell.col, lastCell.row);
       this._drawRangeCircle(
         ctx,
         pos.x,
         pos.y,
         state.placement.blueprint.rangeTiles,
-        state.placement.valid ? 'rgba(116, 206, 130, 0.78)' : 'rgba(220, 88, 88, 0.72)'
+        lastCell.valid ? 'rgba(116, 206, 130, 0.78)' : 'rgba(220, 88, 88, 0.72)'
       );
     }
 
@@ -667,18 +674,25 @@ export class IsoRenderer {
       }
     }
 
+    // Índice rápido de células conectáveis (muralhas e portões construídos + prévia atual)
+    const wallLookup = this._buildWallLookup(world, state.placement);
+
     for (const s of world.structures) {
       const centerCol = s.col + (s.width - 1) * 0.5;
       const centerRow = s.row + (s.height - 1) * 0.5;
       const isSelected = state.selected && state.selected.type === 'structure' && state.selected.entity.id === s.id;
       const depth = s.col + s.width - 1 + (s.row + s.height - 1) + 0.25;
+      const conns =
+        s.kind === 'wall' || s.kind === 'gate'
+          ? this._getWallConnections(wallLookup, s.col, s.row)
+          : null;
 
       drawList.push({
         depth,
         draw: () => {
           const pos = gridToWorld(centerCol, centerRow);
           const sv = this._getLocalShadowVec(pos.x, pos.y, firePos, lighting, elapsed);
-          this._drawStructureByKind(ctx, s.kind, pos.x, pos.y, lighting, sv, elapsed, isSelected, s.integrity);
+          this._drawStructureByKind(ctx, s.kind, pos.x, pos.y, lighting, sv, elapsed, isSelected, s.integrity, conns);
           if (s.repairable && s.integrity < s.maxIntegrity - 0.5) {
             this._drawIntegrityBar(ctx, pos.x, pos.y + 13, s.integrity / s.maxIntegrity);
           }
@@ -712,13 +726,19 @@ export class IsoRenderer {
       }
     }
 
-    if (state.placement && state.placement.blueprint) {
-      const pl = state.placement;
-      const pos = gridToWorld(pl.col, pl.row);
-      drawList.push({
-        depth: pl.col + pl.row + 0.45,
-        draw: () => this._drawPlacementPreview(ctx, pos.x, pos.y, pl, lighting, elapsed),
-      });
+    if (state.placement && state.placement.blueprint && state.placement.cells) {
+      const bp = state.placement.blueprint;
+      for (const cell of state.placement.cells) {
+        const pos = gridToWorld(cell.col, cell.row);
+        const conns =
+          bp.kind === 'wall' || bp.kind === 'gate'
+            ? this._getWallConnections(wallLookup, cell.col, cell.row)
+            : null;
+        drawList.push({
+          depth: cell.col + cell.row + 0.45,
+          draw: () => this._drawPlacementPreview(ctx, pos.x, pos.y, bp, cell.valid, lighting, elapsed, conns),
+        });
+      }
     }
 
     for (let i = 0; i < world.survivors.length; i++) {
@@ -2069,7 +2089,36 @@ export class IsoRenderer {
     }
   }
 
-  _drawStructureByKind(ctx, kind, x, y, lighting, sv, elapsed, isSelected, integrity = 100) {
+  _buildWallLookup(world, placement) {
+    const set = new Set();
+    for (const s of world.structures) {
+      if (s.kind === 'wall' || s.kind === 'gate') {
+        set.add(`${s.col},${s.row}`);
+      }
+    }
+    if (
+      placement &&
+      placement.blueprint &&
+      (placement.blueprint.kind === 'wall' || placement.blueprint.kind === 'gate') &&
+      placement.cells
+    ) {
+      for (const cell of placement.cells) {
+        if (cell.valid) set.add(`${cell.col},${cell.row}`);
+      }
+    }
+    return set;
+  }
+
+  _getWallConnections(wallLookup, col, row) {
+    return {
+      ne: wallLookup.has(`${col},${row - 1}`),
+      se: wallLookup.has(`${col + 1},${row}`),
+      sw: wallLookup.has(`${col},${row + 1}`),
+      nw: wallLookup.has(`${col - 1},${row}`),
+    };
+  }
+
+  _drawStructureByKind(ctx, kind, x, y, lighting, sv, elapsed, isSelected, integrity = 100, conns = null) {
     switch (kind) {
       case 'treehouse':
         return this._drawTreehouse(ctx, x, y, lighting, sv, elapsed, isSelected);
@@ -2080,9 +2129,9 @@ export class IsoRenderer {
       case 'watchpost':
         return this._drawWatchpost(ctx, x, y, lighting, sv, elapsed, isSelected);
       case 'wall':
-        return this._drawWall(ctx, x, y, sv, isSelected);
+        return this._drawWall(ctx, x, y, sv, isSelected, conns);
       case 'gate':
-        return this._drawGate(ctx, x, y, lighting, sv, elapsed, isSelected);
+        return this._drawGate(ctx, x, y, lighting, sv, elapsed, isSelected, conns);
       case 'watchtower':
         return this._drawWatchtower(ctx, x, y, lighting, sv, elapsed, isSelected);
       case 'garden':
@@ -2133,10 +2182,9 @@ export class IsoRenderer {
     ctx.restore();
   }
 
-  _drawPlacementPreview(ctx, x, y, placement, lighting, elapsed) {
+  _drawPlacementPreview(ctx, x, y, blueprint, valid, lighting, elapsed, conns = null) {
     const hw = TILE_WIDTH * 0.5;
     const hh = TILE_HEIGHT * 0.5;
-    const valid = placement.valid;
 
     ctx.save();
     ctx.beginPath();
@@ -2146,15 +2194,15 @@ export class IsoRenderer {
     ctx.lineTo(x - hw, y);
     ctx.closePath();
 
-    ctx.fillStyle = valid ? 'rgba(92, 188, 108, 0.32)' : 'rgba(214, 72, 72, 0.36)';
+    ctx.fillStyle = valid ? 'rgba(92, 188, 108, 0.34)' : 'rgba(214, 72, 72, 0.38)';
     ctx.fill();
     ctx.strokeStyle = valid ? '#7ee08e' : '#f07171';
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.globalAlpha = valid ? 0.78 : 0.5;
+    ctx.globalAlpha = valid ? 0.78 : 0.45;
     const sv = { dx: lighting.shadowDx, dy: lighting.shadowDy, alpha: 0.2 };
-    this._drawStructureByKind(ctx, placement.blueprint.kind, x, y, lighting, sv, elapsed, false);
+    this._drawStructureByKind(ctx, blueprint.kind, x, y, lighting, sv, elapsed, false, 100, conns);
     ctx.restore();
   }
 
@@ -2231,7 +2279,10 @@ export class IsoRenderer {
     ctx.restore();
   }
 
-  _drawWall(ctx, x, y, sv, isSelected) {
+  /**
+   * Muralha com Auto-Tiling Isométrico (retas, cantos 90°, junções em T e cruz sem vãos)
+   */
+  _drawWall(ctx, x, y, sv, isSelected, conns) {
     ctx.save();
     ctx.translate(x, y);
     if (isSelected) {
@@ -2241,32 +2292,94 @@ export class IsoRenderer {
       ctx.ellipse(0, 2, 23, 11, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    this._drawAmbientOcclusion(ctx, 20, 8.5, 0.44);
+    this._drawAmbientOcclusion(ctx, 20, 9.5, 0.44);
     ctx.fillStyle = `rgba(5, 8, 7, ${sv.alpha.toFixed(2)})`;
     ctx.beginPath();
-    ctx.ellipse(sv.dx * 0.45, sv.dy * 0.4 + 2.5, 21, 9, 0, 0, Math.PI * 2);
+    ctx.ellipse(sv.dx * 0.45, sv.dy * 0.4 + 2.5, 20, 9, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    for (let i = -16; i <= 16; i += 5.3) {
-      const h = 18 + (Math.abs(i) % 3);
-      ctx.fillStyle = i % 2 === 0 ? '#5c432e' : '#4d3725';
+    const c = conns || { ne: false, se: false, sw: false, nw: false };
+    const hasAny = c.ne || c.se || c.sw || c.nw;
+
+    // Helper: desenha um segmento contínuo de paliçada do centro (0,0) até (tx,ty)
+    const drawSegment = (tx, ty) => {
+      const steps = 4;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const px = tx * t;
+        const py = ty * t;
+        const h = 19 + (i % 2) * 1.6;
+        ctx.fillStyle = i % 2 === 0 ? '#5e442f' : '#4d3725';
+        ctx.beginPath();
+        ctx.moveTo(px - 2.6, py + 2);
+        ctx.lineTo(px - 2.6, py - h + 4);
+        ctx.lineTo(px, py - h);
+        ctx.lineTo(px + 2.6, py - h + 4);
+        ctx.lineTo(px + 2.6, py + 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Travessa dupla conectando as estacas
+      ctx.strokeStyle = '#382618';
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
-      ctx.moveTo(i - 2.3, 4);
-      ctx.lineTo(i - 2.3, -h + 4);
-      ctx.lineTo(i, -h);
-      ctx.lineTo(i + 2.3, -h + 4);
-      ctx.lineTo(i + 2.3, 4);
+      ctx.moveTo(0, -7);
+      ctx.lineTo(tx, ty - 7);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#75593f';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.lineTo(tx, ty - 8);
+      ctx.stroke();
+    };
+
+    // Desenha segmentos traseiros primeiro (NE, NW), depois pilar central, depois frontais (SE, SW)
+    if (c.ne) drawSegment(17.5, -8.8);
+    if (c.nw) drawSegment(-17.5, -8.8);
+
+    if (!hasAny) {
+      // Muralha isolada (segmento padrão)
+      for (let i = -14; i <= 14; i += 4.6) {
+        const h = 18.5 + (Math.abs(Math.round(i)) % 3);
+        ctx.fillStyle = Math.round(i) % 2 === 0 ? '#5c432e' : '#4d3725';
+        ctx.beginPath();
+        ctx.moveTo(i - 2.3, 3);
+        ctx.lineTo(i - 2.3, -h + 4);
+        ctx.lineTo(i, -h);
+        ctx.lineTo(i + 2.3, -h + 4);
+        ctx.lineTo(i + 2.3, 3);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#3b291b';
+      ctx.fillRect(-17, -8, 34, 3.2);
+      ctx.fillStyle = '#6e543b';
+      ctx.fillRect(-17, -9, 34, 1.5);
+    } else {
+      // Poste de canto/junção central reforçado
+      ctx.fillStyle = '#473221';
+      ctx.beginPath();
+      ctx.moveTo(-3.6, 3);
+      ctx.lineTo(-3.6, -21);
+      ctx.lineTo(0, -24);
+      ctx.lineTo(3.6, -21);
+      ctx.lineTo(3.6, 3);
       ctx.closePath();
       ctx.fill();
+
+      ctx.fillStyle = '#6a4e36';
+      ctx.fillRect(-3.6, -20, 3.4, 22);
     }
-    ctx.fillStyle = '#3b291b';
-    ctx.fillRect(-19, -8, 38, 3.2);
-    ctx.fillStyle = '#6e543b';
-    ctx.fillRect(-19, -9, 38, 1.5);
+
+    if (c.se) drawSegment(17.5, 8.8);
+    if (c.sw) drawSegment(-17.5, 8.8);
+
     ctx.restore();
   }
 
-  _drawGate(ctx, x, y, lighting, sv, elapsed, isSelected) {
+  _drawGate(ctx, x, y, lighting, sv, elapsed, isSelected, conns) {
     ctx.save();
     ctx.translate(x, y);
     if (isSelected) {
@@ -2281,6 +2394,16 @@ export class IsoRenderer {
     ctx.beginPath();
     ctx.ellipse(sv.dx * 0.55, sv.dy * 0.45 + 3, 24, 10.5, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Conectores laterais às muralhas adjacentes (elimina qualquer vão entre Portão e Muralha)
+    if (conns) {
+      ctx.strokeStyle = '#5a422d';
+      ctx.lineWidth = 5;
+      if (conns.ne) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(18, -19); ctx.stroke(); }
+      if (conns.nw) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(-18, -19); ctx.stroke(); }
+      if (conns.se) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(18, -1); ctx.stroke(); }
+      if (conns.sw) { ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(-18, -1); ctx.stroke(); }
+    }
 
     ctx.fillStyle = '#4a3524';
     ctx.fillRect(-20, -24, 6, 28);
